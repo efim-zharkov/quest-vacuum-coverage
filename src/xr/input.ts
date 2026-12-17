@@ -56,9 +56,19 @@ export class ControllerState {
     }
   }
 
+  /** True while the button is held. */
+  isPressed(index: number): boolean {
+    return !!this.pressed[index];
+  }
+
   /** True only on the frame the button went down. */
   justPressed(index: number): boolean {
     return !!this.pressed[index] && !this.previous[index];
+  }
+
+  /** True only on the frame the button was let go. */
+  justReleased(index: number): boolean {
+    return !this.pressed[index] && !!this.previous[index];
   }
 
   /** Display names for the face buttons on this controller. */

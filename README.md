@@ -8,15 +8,15 @@ and models the head as a rectangle (25 × 8 cm by default). The other controller
 
 It's a **WebXR** app that runs in Quest Browser. Nothing gets installed on the headset; you open a URL.
 
-![Milestone 1 in the desktop emulator: room outline and furniture footprints on the floor](docs/m1-emulator.jpg)
+![Milestone 2 in the desktop emulator: four vacuumed lanes painted green (deeper where they overlap), furniture footprints in orange](docs/m2-emulator.jpg)
 
 ## Status
 
 | Milestone | What | State |
 | --- | --- | --- |
 | 1 | Passthrough, floor + furniture from Space Setup, marker following the controller on the floor | ✅ done |
-| 2 | Coverage painting (5 cm grid, GPU texture) | next |
-| 3 | Calibration + menu (Start/Pause, Reset, Calibrate, head size, missed spots) | planned |
+| 2 | Coverage painting (5 cm grid, GPU texture), pass count, missed spots, live % covered | ✅ done |
+| 3 | Calibration + menu (Start/Pause, Reset, Calibrate, head size, missed spots) | next |
 | 4 | Stats (% covered, time) + persistence (same grid next time, history) | planned |
 
 Later: hand-tracking fallback, "done" celebration at 95 %, lane guides, per-room profiles.
@@ -104,7 +104,10 @@ src/
     geometry.ts           2D polygon helpers (hull, area, point-in-polygon)
   tracking/
     vacuum-tracker.ts     controller pose → head rectangle on the floor
-  view/                   floor outline/furniture debug view, head marker, status panel
+  coverage/
+    coverage-grid.ts      5 cm cells: which ones count (mask), passes per cell, % covered
+    coverage-painter.ts   stamps the head into the grid each frame, filling gaps between frames
+  view/                   coverage layer (shader), outline/furniture view, head marker, status panel
   xr/                     session features, controller roles + buttons, desktop emulator loader
 tests/unit, tests/e2e     vitest unit tests, Playwright + emulator smoke test
 ```
@@ -126,23 +129,47 @@ the menu controller, **X/A** opens Space Setup and the **thumbstick** (up/down) 
 the controller's +x axis (its side-to-side axis) flattened onto the floor. The calibration in milestone 3 measures the
 real offset between controller and head.
 
-## Testing milestone 1 on the headset
+**Coverage.** The room's bounding box is divided into 5 cm cells (a 5 × 6 m room is about 12,000 cells). Each cell
+knows whether it counts (inside the room outline and not under furniture) and how many separate passes the head has
+made over it. A pass only counts again after the head has left the cell for 0.6 s, so a resting or jittering head
+doesn't inflate it. Every frame the head rectangle is stamped into the grid. If the head moved more than 2.5 cm since
+the last frame, the stamps in between are filled in too, so fast strokes and dropped frames leave no gaps. Painting
+stops while the controller is out of the headset cameras' view, held more than 50 cm above the floor, or paused. A
+jump of more than 50 cm between frames is treated as a tracking glitch and the gap isn't filled.
+
+**Drawing it.** The grid is one floor-sized quad with a two-channel texture (passes, counts), one texel per cell. The
+texture is uploaded only on frames where a cell changed, at most about 80 KB for a 10 × 10 m room. A small shader
+turns it into colour: soft green after one pass, deep green after three, and pulsing orange on uncovered cells when
+"missed spots" is on. Bilinear filtering softens the cell edges into strokes. There are no per-cell objects, so the
+cost doesn't grow with room size.
+
+## Testing on the headset (milestone 2)
 
 1. Strap a controller to the vacuum, close to the floor head, with its face (buttons/LEDs) toward you or up.
-2. Open the app URL in Quest Browser, pick which controller is on the vacuum, and press **Enter mixed reality**. Allow
-   spatial data.
-3. You should see:
-   - a **white outline** along the walls: the room's floor boundary from Space Setup;
-   - **orange outlines and fills** under the couch, bed, tables and so on: the areas that won't count as missed;
-   - a **cyan 25 × 8 cm rectangle** on the floor under the vacuum controller, plus a line down to it. It turns
-     **grey** when the headset can't see the controller;
-   - a **status panel** floating above your free-hand controller: floor source, room size, furniture count, the vacuum
-     controller's height above the floor, and fps (it should read 72 or 90).
-4. **Y/B** on the free-hand controller hides or shows the room outline.
+2. Open the app URL in Quest Browser, check the build time at the bottom of the page, pick which controller is on the
+   vacuum, and press **Enter mixed reality**. Allow spatial data.
+3. Vacuum. The floor turns **soft green** wherever the head passes, and **deeper green** where you go over it again.
+   The status panel above your free-hand controller shows **Covered N % of X m²** and whether it's painting.
+4. Controls on the free-hand controller (a temporary mapping; milestone 3 replaces it with a menu):
 
-Things to report back: does the outline match your walls? Is the rectangle under the vacuum, not offset? What height
-does the panel show with the vacuum head on the floor? Does the panel ever say "out of camera view" while the controller
-is clearly visible?
+   | Button | Action |
+   | --- | --- |
+   | **Y / B** | Show missed spots on/off: uncovered floor pulses orange |
+   | **X / A** | Room outline and furniture footprints on/off (or Space Setup when there's no room scan) |
+   | **Thumbstick click** | Pause / resume painting |
+   | **Hold thumbstick down 1.5 s** | Reset coverage |
+
+What you should see:
+- Painting follows the head with no gaps, even on quick strokes.
+- Nothing is painted under furniture (inside the orange shapes), and it doesn't count toward the %.
+- Lifting the vacuum high or carrying it doesn't paint ("vacuum lifted" on the panel).
+- The fps on the panel stays at 72 or 90.
+
+Things to report back:
+- Does the green line up with where the head really went, or is it offset (calibration in milestone 3 will fix offsets)?
+- Is the painted strip about as wide as your vacuum head?
+- Does painting stop in places where the controller loses tracking (under the sofa, behind you)?
+- What fps does the panel show after a few minutes?
 
 ## Troubleshooting
 - **"Mixed reality not available"**: open the page in Quest Browser on the headset, not on your PC (or add `?emulate=1`
@@ -151,4 +178,6 @@ is clearly visible?
   reload.
 - **"Floor: manual (no room scan found)"**: run Space Setup (press X/A in the app, or go to *Settings › Physical space*).
 - **Marker freezes or turns grey under furniture**: Quest 3 tracks controllers with the headset cameras, so a controller
-  pushed under a sofa can't be seen. Painting (milestone 2) pauses while that happens.
+  pushed under a sofa can't be seen. Painting pauses while that happens ("controller out of view").
+- **Panel says "vacuum lifted" while you're vacuuming**: the controller is strapped more than 50 cm above the floor.
+  Strap it lower, or tell me and I'll raise the limit (`maxPaintHeight` in `src/config.ts`).

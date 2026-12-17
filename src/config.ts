@@ -46,8 +46,38 @@ export const CONFIG = {
   manualFloorSpeed: 0.05,
 
   /**
-   * If the controller's width axis is within this many degrees of vertical, we
-   * keep the previous heading instead of trusting a noisy projection.
+   * If the controller's width axis is this close to vertical (its horizontal
+   * part is shorter than this fraction of its length, 0.3 ≈ within 17° of
+   * vertical), keep the previous heading instead of trusting a noisy projection.
    */
   minAxisHorizontal: 0.3,
+
+  // --- Coverage painting -------------------------------------------------
+
+  /** Size of one coverage cell (m). 5 cm ≈ the bristle strip of a floor head. */
+  cellSize: 0.05,
+
+  /** Without a room outline (manual floor), paint inside a square this big (m) around the start point. */
+  manualGridSize: 10,
+
+  /** Hard cap on grid size per side (cells), so a huge scan can't eat memory. */
+  maxGridCells: 400,
+
+  /**
+   * A cell counts a new pass only if the head left it for at least this long
+   * (s). Stops a resting or jittering head from inflating the pass count.
+   */
+  passGapSeconds: 0.6,
+
+  /**
+   * Movements bigger than this between two frames (m) are treated as a
+   * tracking jump: we don't paint the straight line in between.
+   */
+  teleportDistance: 0.5,
+
+  /** Don't paint while the tracked point is higher than this above the floor (m): vacuum lifted/carried. */
+  maxPaintHeight: 0.5,
+
+  /** Holding the menu thumbstick down this long (s) resets the coverage. */
+  resetHoldSeconds: 1.5,
 } as const;
