@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Vacuum Coverage MR</title>
+  </head>
+  <body>
+    <main id="landing">
+      <h1>Vacuum Coverage <span class="tag">MR</span></h1>
+      <p class="lede">
+        See which parts of the floor you've vacuumed. Strap one Touch controller to the vacuum, close to the floor head,
+        and keep the other one in your free hand for the menu.
+      </p>
+
+      <fieldset>
+        <legend>Which controller is on the vacuum?</legend>
+        <label><input type="radio" name="hand" value="left" /> Left</label>
+        <label><input type="radio" name="hand" value="right" /> Right</label>
+      </fieldset>
+
+      <button id="enter" disabled>Checking WebXR…</button>
+      <p id="status" class="status" role="status"></p>
+
+      <details>
+        <summary>Before you start</summary>
+        <ol>
+          <li>Run <b>Space Setup</b> once (Settings › Physical space › Space Setup) so the app knows your floor and furniture.</li>
+          <li>When the browser asks to use spatial data, choose <b>Allow</b>.</li>
+          <li>Strap the controller with its face (the side with the buttons) up or toward you. Quest 3 tracks it from those LEDs, so the headset has to see them.</li>
+        </ol>
+      </details>
+
+      <footer><a id="emulator-link" href="?emulate=1">Open the desktop emulator</a> · <span id="build"></span></footer>
+    </main>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

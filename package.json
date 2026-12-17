@@ -1,0 +1,33 @@
+{
+  "name": "quest-vacuum-coverage",
+  "version": "0.1.0",
+  "description": "Mixed-reality vacuum coverage tracker for Meta Quest 3 (WebXR)",
+  "scripts": {
+    "dev": "vite",
+    "dev:headset": "vite --mode headset --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "node tests/e2e/smoke.cjs"
+  },
+  "dependencies": {
+    "@iwer/devui": "^2.9.2",
+    "@iwer/sem": "^2.9.2",
+    "iwer": "^2.9.2",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "@types/webxr": "^0.5.24",
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  }
+}
