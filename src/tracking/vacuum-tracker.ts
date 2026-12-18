@@ -2,6 +2,7 @@ import { Matrix4, Vector3 } from 'three';
 import { CONFIG } from '../config';
 import type { FloorFrame } from '../room/floor-frame';
 import type { P2 } from '../room/geometry';
+import type { Calibration, Hand } from '../settings';
 
 /** Where the vacuum head is on the floor this frame (floor-local coordinates). */
 export interface HeadFootprint {
@@ -21,8 +22,8 @@ export interface HeadFootprint {
  * Projects the vacuum-mounted controller onto the floor and models the vacuum
  * head as a rectangle there.
  *
- * Two parameters describe how the controller sits on the vacuum. Milestone 3's
- * calibration sets them; until then they assume the controller sits right
+ * Two parameters describe how the controller sits on the vacuum. The
+ * calibration sets them; without one they assume the controller sits right
  * above the head:
  *  - `headOffset`: the head centre, in the controller's own (grip) space.
  *  - `widthAxisLocal`: the controller-space direction that runs along the head's
@@ -33,10 +34,29 @@ export class VacuumTracker {
   readonly headOffset = new Vector3(0, 0, 0);
   readonly widthAxisLocal = new Vector3(1, 0, 0);
 
+  /** True when a calibration for the current vacuum controller is applied. */
+  calibrated = false;
+
   private axis: P2 = { x: 1, z: 0 };
   private last: HeadFootprint | null = null;
   private readonly tmpP = new Vector3();
   private readonly tmpD = new Vector3();
+
+  /**
+   * Uses a stored calibration, or the uncalibrated defaults if there is none
+   * or it was made with the other controller.
+   */
+  applyCalibration(calibration: Calibration | null, vacuumHand: Hand): void {
+    if (calibration && calibration.hand === vacuumHand) {
+      this.headOffset.fromArray(calibration.headOffset);
+      this.widthAxisLocal.fromArray(calibration.widthAxisLocal).normalize();
+      this.calibrated = true;
+    } else {
+      this.headOffset.set(0, 0, 0);
+      this.widthAxisLocal.set(1, 0, 0);
+      this.calibrated = false;
+    }
+  }
 
   /**
    * @param controllerPose grip pose in reference space, or null if not available

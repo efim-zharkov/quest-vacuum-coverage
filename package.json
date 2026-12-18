@@ -1,6 +1,6 @@
 {
   "name": "quest-vacuum-coverage",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Mixed-reality vacuum coverage tracker for Meta Quest 3 (WebXR)",
   "scripts": {
     "dev": "vite",

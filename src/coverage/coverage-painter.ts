@@ -27,8 +27,11 @@ export class CoveragePainter {
   paused = false;
   private prev: { center: P2; axis: P2 } | null = null;
 
-  update(grid: CoverageGrid | null, fp: HeadFootprint | null, timeS: number): PaintState {
-    const state = this.stateFor(grid, fp);
+  /**
+   * @param maxHeight don't paint while the head is higher than this above the floor (m)
+   */
+  update(grid: CoverageGrid | null, fp: HeadFootprint | null, timeS: number, maxHeight: number = CONFIG.maxPaintHeight): PaintState {
+    const state = this.stateFor(grid, fp, maxHeight);
     if (state !== 'painting' || !grid || !fp) {
       this.prev = null; // never bridge across a gap in painting
       return state;
@@ -67,11 +70,11 @@ export class CoveragePainter {
     return 'painting';
   }
 
-  private stateFor(grid: CoverageGrid | null, fp: HeadFootprint | null): PaintState {
+  private stateFor(grid: CoverageGrid | null, fp: HeadFootprint | null, maxHeight: number): PaintState {
     if (!grid) return 'waiting';
     if (this.paused) return 'paused';
     if (!fp || !fp.tracked) return 'lost';
-    if (fp.heightAboveFloor > CONFIG.maxPaintHeight) return 'lifted';
+    if (fp.heightAboveFloor > maxHeight) return 'lifted';
     return 'painting';
   }
 }

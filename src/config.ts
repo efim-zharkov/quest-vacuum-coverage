@@ -75,8 +75,23 @@ export const CONFIG = {
    */
   teleportDistance: 0.5,
 
-  /** Don't paint while the tracked point is higher than this above the floor (m): vacuum lifted/carried. */
+  /**
+   * Don't paint while the tracked point is higher than this above the floor
+   * (m): vacuum lifted or carried. Before calibration the tracked point is the
+   * controller itself, which sits somewhere up the wand, hence the generous limit.
+   */
   maxPaintHeight: 0.5,
+  /** Same, once calibrated: the tracked point is then the head itself, on the floor. */
+  maxPaintHeightCalibrated: 0.15,
+
+  // --- Calibration ---------------------------------------------------------
+
+  /** Accepted distance between the two touched head ends (m). */
+  calibrationWidthRange: { min: 0.08, max: 0.7 },
+  /** The vacuum controller may move at most this much between the two touches (m). */
+  calibrationMaxDrift: 0.03,
+  /** Reject calibrations where the head is further than this from the vacuum controller (m). */
+  calibrationMaxOffset: 1.5,
 
   /** Holding the menu thumbstick down this long (s) resets the coverage. */
   resetHoldSeconds: 1.5,

@@ -15,11 +15,22 @@ export const BUTTON = {
   secondary: 5,
 } as const;
 
+/** Quest Browser's (non-standard but widely supported) haptic actuator. */
+interface HapticPulser {
+  pulse?(value: number, duration: number): Promise<boolean>;
+}
+
 /** One Touch controller's state for the current frame. */
 export class ControllerState {
   source: XRInputSource | null = null;
   /** Grip pose in reference space; null if the controller isn't connected. */
   pose: Matrix4 | null = null;
+  /**
+   * Pointer ("target ray") pose in reference space: origin at the controller's
+   * tip, pointing along its -z axis. Used for the menu laser and for touching
+   * the vacuum head during calibration.
+   */
+  rayPose: Matrix4 | null = null;
   /**
    * True when the headset cameras actually see the controller. When it's out
    * of view, Quest keeps estimating its position from the IMU for a moment
@@ -34,6 +45,7 @@ export class ControllerState {
   trustTrackingFlag = true;
 
   private readonly matrix = new Matrix4();
+  private readonly rayMatrix = new Matrix4();
   private pressed: boolean[] = [];
   private previous: boolean[] = [];
 
@@ -53,6 +65,18 @@ export class ControllerState {
     } else {
       this.pose = null;
       this.tracked = false;
+    }
+    const ray = source ? frame.getPose(source.targetRaySpace, refSpace) : undefined;
+    this.rayPose = ray ? this.rayMatrix.fromArray(ray.transform.matrix) : null;
+  }
+
+  /** A short vibration, e.g. to confirm a click. Silently does nothing if unsupported. */
+  pulse(intensity = 0.4, durationMs = 30): void {
+    const actuators = (this.source?.gamepad as (Gamepad & { hapticActuators?: HapticPulser[] }) | undefined)?.hapticActuators;
+    try {
+      void Promise.resolve(actuators?.[0]?.pulse?.(intensity, durationMs)).catch(() => undefined);
+    } catch {
+      // Haptics are a nicety; ignore failures.
     }
   }
 

@@ -8,7 +8,7 @@ and models the head as a rectangle (25 × 8 cm by default). The other controller
 
 It's a **WebXR** app that runs in Quest Browser. Nothing gets installed on the headset; you open a URL.
 
-![Milestone 2 in the desktop emulator: four vacuumed lanes painted green (deeper where they overlap), furniture footprints in orange](docs/m2-emulator.jpg)
+![Milestone 3 in the desktop emulator: the floating menu, aimed at with the free-hand controller's laser, above a vacuumed strip painted green; furniture footprints in orange](docs/m3-menu.jpg)
 
 ## Status
 
@@ -16,8 +16,8 @@ It's a **WebXR** app that runs in Quest Browser. Nothing gets installed on the h
 | --- | --- | --- |
 | 1 | Passthrough, floor + furniture from Space Setup, marker following the controller on the floor | ✅ done |
 | 2 | Coverage painting (5 cm grid, GPU texture), pass count, missed spots, live % covered | ✅ done |
-| 3 | Calibration + menu (Start/Pause, Reset, Calibrate, head size, missed spots) | next |
-| 4 | Stats (% covered, time) + persistence (same grid next time, history) | planned |
+| 3 | Calibration + menu (Start/Pause, Reset, Calibrate, head size, missed spots) | ✅ built, testing on the headset |
+| 4 | Stats (% covered, time) + persistence (same grid next time, history) | next |
 
 Later: hand-tracking fallback, "done" celebration at 95 %, lane guides, per-room profiles.
 
@@ -81,7 +81,7 @@ URL options:
 
 ### Tests
 ```bash
-npm test            # unit tests: geometry, floor projection, head footprint
+npm test            # unit tests: geometry, floor projection, head footprint, coverage, calibration
 npm run test:e2e    # end-to-end in the Quest 3 emulator; screenshots in test-results/
 ```
 The end-to-end test needs Playwright: `npm i -D playwright && npx playwright install chromium`.
@@ -104,10 +104,13 @@ src/
     geometry.ts           2D polygon helpers (hull, area, point-in-polygon)
   tracking/
     vacuum-tracker.ts     controller pose → head rectangle on the floor
+    calibration.ts        two touches on the head → head offset + width axis in controller space
+    calibration-flow.ts   the two-step calibration (touch one end, then the other)
   coverage/
     coverage-grid.ts      5 cm cells: which ones count (mask), passes per cell, % covered
     coverage-painter.ts   stamps the head into the grid each frame, filling gaps between frames
-  view/                   coverage layer (shader), outline/furniture view, head marker, status panel
+  ui/                     floating menu (canvas panel + laser pointer)
+  view/                   coverage layer (shader), outline/furniture view, head marker, status panel, touch rings
   xr/                     session features, controller roles + buttons, desktop emulator loader
 tests/unit, tests/e2e     vitest unit tests, Playwright + emulator smoke test
 ```
@@ -122,12 +125,22 @@ sits more than 30 cm above the floor, such as a wall-mounted TV, are ignored, si
 surfaces (`plane-detection`) only count when no volume already covers them. Walls, doors, windows and the like never
 mask anything.
 
-**No room scan?** After 3 seconds without a floor plane, the app uses a manual floor at the headset's floor level. On
-the menu controller, **X/A** opens Space Setup and the **thumbstick** (up/down) adjusts the floor height.
+**No room scan?** After 3 seconds without a floor plane, the app uses a manual floor at the headset's floor level. The
+menu then offers **Run Space Setup**, and the free-hand controller's **thumbstick** (up/down) adjusts the floor height.
 
-**Head footprint.** The head centre is the controller's grip point projected straight down. The head's heading follows
-the controller's +x axis (its side-to-side axis) flattened onto the floor. The calibration in milestone 3 measures the
-real offset between controller and head.
+**Head footprint.** Two numbers describe how the controller sits on the vacuum, both in the controller's own space: where
+the head centre is, and which direction runs along the head's width. Each frame they're carried along with the
+controller's pose and flattened onto the floor. Uncalibrated, the head centre is the controller's grip point projected
+straight down and the width runs along the controller's +x (side-to-side) axis.
+
+**Calibration.** With the head flat on the floor, you touch its two ends with the other controller's tip. The two touch
+points (dropped onto the floor) give the head's centre (their midpoint), its width axis (the line between them) and its
+width (their distance). These are converted into the vacuum controller's space at that moment, so from then on they
+move with the vacuum however you strap the controller. The width axis is also the axis the wand pivots around when you
+push and pull, so it stays level whatever angle you hold the wand at, which keeps the heading steady. Two touches
+rather than one button press is what gives the heading and the width for free. Bad input is caught: the vacuum must
+not move between the touches, and the ends must be 8–70 cm apart. The calibration is saved in the browser and tied to
+the controller hand it was made with. Once calibrated, "lifted" means the head itself is more than 15 cm off the floor.
 
 **Coverage.** The room's bounding box is divided into 5 cm cells (a 5 × 6 m room is about 12,000 cells). Each cell
 knows whether it counts (inside the room outline and not under furniture) and how many separate passes the head has
@@ -143,41 +156,56 @@ turns it into colour: soft green after one pass, deep green after three, and pul
 "missed spots" is on. Bilinear filtering softens the cell edges into strokes. There are no per-cell objects, so the
 cost doesn't grow with room size.
 
-## Testing on the headset (milestone 2)
+## Testing on the headset (milestone 3)
 
-1. Strap a controller to the vacuum, close to the floor head, with its face (buttons/LEDs) toward you or up.
-2. Open the app URL in Quest Browser, check the build time at the bottom of the page, pick which controller is on the
-   vacuum, and press **Enter mixed reality**. Allow spatial data.
-3. Vacuum. The floor turns **soft green** wherever the head passes, and **deeper green** where you go over it again.
-   The status panel above your free-hand controller shows **Covered N % of X m²** and whether it's painting.
-4. Controls on the free-hand controller (a temporary mapping; milestone 3 replaces it with a menu):
+1. Open the app URL in Quest Browser and check the build time at the bottom of the page (it should say v0.3.0). Pick
+   which controller is on the vacuum and press **Enter mixed reality**.
+2. **The menu** opens in front of you. Aim at it with the free-hand controller's laser and pull the **trigger** to press
+   a button. **Y / B** opens and closes it. It stays where it is while you use it, and follows if you walk away.
+3. **Calibrate** (once; it's remembered):
+   1. Stand the vacuum still with its head flat on the floor, where the headset can see the vacuum's controller.
+   2. Menu › **Calibrate head**. A cyan ring on the floor shows the point under the tip of your free-hand controller.
+   3. Touch one end of the head with that tip and pull the trigger. A white ring marks it.
+   4. Touch the other end and pull the trigger. The panel says **Calibrated ✓ head N cm wide** and the head width is
+      set to what you measured.
+4. Press **Start** and vacuum. Painting only begins once you've pressed Start.
 
-   | Button | Action |
-   | --- | --- |
-   | **Y / B** | Show missed spots on/off: uncovered floor pulses orange |
-   | **X / A** | Room outline and furniture footprints on/off (or Space Setup when there's no room scan) |
-   | **Thumbstick click** | Pause / resume painting |
-   | **Hold thumbstick down 1.5 s** | Reset coverage |
+Menu buttons: **Start / Pause / Resume**, **Reset coverage** (tap twice to confirm), **Calibrate head**, **Missed spots**
+on/off, **Room outline** on/off (or **Run Space Setup** without a room scan), **head width and depth** in 1 cm steps,
+**Close**.
+
+Shortcuts on the free-hand controller:
+
+| Button | Action |
+| --- | --- |
+| **Y / B** | Open / close the menu |
+| **Trigger** | Press the menu button under the laser (during calibration: record a touch) |
+| **X / A** | Missed spots on/off |
+| **Thumbstick click** | Start / pause painting |
+| **Hold thumbstick down 1.5 s** | Reset coverage |
 
 What you should see:
-- Painting follows the head with no gaps, even on quick strokes.
-- Nothing is painted under furniture (inside the orange shapes), and it doesn't count toward the %.
-- Lifting the vacuum high or carrying it doesn't paint ("vacuum lifted" on the panel).
-- The fps on the panel stays at 72 or 90.
+- After calibrating, the cyan rectangle sits on the real head and turns with it as you steer.
+- The painted strip is as wide as the head and lines up with where it actually went.
+- Tipping the vacuum up past about 15 cm stops painting ("vacuum lifted").
+- Your controller buzzes lightly when you press a menu button.
 
 Things to report back:
-- Does the green line up with where the head really went, or is it offset (calibration in milestone 3 will fix offsets)?
-- Is the painted strip about as wide as your vacuum head?
-- Does painting stop in places where the controller loses tracking (under the sofa, behind you)?
-- What fps does the panel show after a few minutes?
+- Is the head rectangle still offset after calibrating? Roughly how far, and in which direction?
+- Is the menu comfortable to reach and read? Too big, too small, too close?
+- Does the calibration survive leaving and re-entering mixed reality?
 
 ## Troubleshooting
 - **"Mixed reality not available"**: open the page in Quest Browser on the headset, not on your PC (or add `?emulate=1`
   on the PC).
 - **"Floor: manual (spatial data not shared)"**: you declined the prompt. Reset it in Quest Browser's site settings and
   reload.
-- **"Floor: manual (no room scan found)"**: run Space Setup (press X/A in the app, or go to *Settings › Physical space*).
+- **"Floor: manual (no room scan found)"**: run Space Setup (menu › **Run Space Setup**, or *Settings › Physical space*).
 - **Marker freezes or turns grey under furniture**: Quest 3 tracks controllers with the headset cameras, so a controller
   pushed under a sofa can't be seen. Painting pauses while that happens ("controller out of view").
-- **Panel says "vacuum lifted" while you're vacuuming**: the controller is strapped more than 50 cm above the floor.
-  Strap it lower, or tell me and I'll raise the limit (`maxPaintHeight` in `src/config.ts`).
+- **Panel says "vacuum lifted" while you're vacuuming**: uncalibrated, the controller is strapped more than 50 cm
+  above the floor. Calibrate (the limit then applies to the head itself), or strap it lower.
+- **Calibration says "The vacuum moved between the two touches"**: the vacuum controller moved more than 3 cm. Lean the
+  vacuum against something, or hold the wand still with your vacuum hand while you touch with the other.
+- **Head rectangle is in the wrong place after switching controllers**: the calibration belongs to the controller it
+  was made with. Calibrate again after changing which controller is on the vacuum.

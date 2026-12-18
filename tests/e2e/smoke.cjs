@@ -6,6 +6,8 @@
  *  - milestone 1: floor + furniture detected, head lands straight below the controller;
  *  - milestone 2: vacuuming lanes paints the floor without gaps, overlaps count
  *    2 passes, furniture doesn't count, lift/pause stop painting, reset works;
+ *  - milestone 3: the menu is operated with the laser, two-touch calibration
+ *    puts the head where it was touched and follows the vacuum, settings persist;
  *  - no room scan: manual floor fallback.
  * Screenshots go to test-results/.
  *
@@ -119,26 +121,106 @@ function check(cond, message) {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(OUT, `m1-${ROOM}-overview.png`) });
 
-    // ---------------- Milestone 2: coverage painting ----------------
-    console.log('Coverage painting:');
     const waitFrames = async (n = 2) => {
-      const target = (await state()).frame + n;
-      await page.waitForFunction((t) => window.__vc.debugState.frame >= t, target, { timeout: 15000 });
+      const target = (await page.evaluate(() => window.__vc.frame)) + n;
+      await page.waitForFunction((t) => window.__vc.frame >= t, target, { timeout: 15000, polling: 20 });
     };
     const moveVacuum = async (x, y, z, frames = 1) => {
       await page.evaluate(([x, y, z]) => window.__xrDevice.controllers.right.position.set(x, y, z), [x, y, z]);
       await waitFrames(frames);
     };
     const setButton = (id, value) => page.evaluate(([id, v]) => window.__xrDevice.controllers.left.updateButtonValue(id, v), [id, value]);
-    const click = async (id) => {
-      await setButton(id, 1);
-      await waitFrames(2);
-      await setButton(id, 0);
-      await waitFrames(2);
-    };
+    // A short press, done inside the page: press, let one app frame see it, release.
+    // (The emulator renders at only a few fps here. Doing this with separate
+    // round trips can stretch a click past 1.5 s, which counts as a hold.)
+    const click = (id) =>
+      page.evaluate(async (id) => {
+        const c = window.__xrDevice.controllers.left;
+        const f0 = window.__vc.frame;
+        c.updateButtonValue(id, 1);
+        await new Promise((resolve) => {
+          const t = setInterval(() => window.__vc.frame > f0 && (clearInterval(t), resolve()), 2);
+        });
+        c.updateButtonValue(id, 0);
+        const f1 = window.__vc.frame;
+        await new Promise((resolve) => {
+          const t = setInterval(() => window.__vc.frame > f1 && (clearInterval(t), resolve()), 2);
+        });
+      }, id);
     const covered = async () => (await state()).coverage.coveredCells;
     const cellAt = (x, z) => page.evaluate(([x, z]) => window.__vc.debugCellAtRef(x, z), [x, z]);
 
+
+    // Aims the menu-hand (left) controller's laser at a point. In the emulator the
+    // target ray starts at the controller and points along its -z.
+    const aimLeft = (from, to) =>
+      page.evaluate(
+        ([f, t]) => {
+          let bx = t.x - f.x, by = t.y - f.y, bz = t.z - f.z;
+          const len = Math.hypot(bx, by, bz);
+          bx /= len; by /= len; bz /= len;
+          // Rotation taking (0, 0, -1) onto b: axis (0,0,-1) × b = (by, -bx, 0), w = 1 + (0,0,-1)·b.
+          let q = [by, -bx, 0, 1 - bz];
+          const n = Math.hypot(...q);
+          q = q.map((v) => v / n);
+          const c = window.__xrDevice.controllers.left;
+          c.position.set(f.x, f.y, f.z);
+          c.quaternion.set(q[0], q[1], q[2], q[3]);
+        },
+        [from, to],
+      );
+    const menuInfo = () => page.evaluate(() => JSON.parse(JSON.stringify(window.__vc.debugMenu())));
+    /** Points the laser at a menu button (from 35 cm in front of it) and pulls the trigger. */
+    const menuClick = async (id) => {
+      const m = await menuInfo();
+      const b = m.buttons.find((x) => x.id === id);
+      if (!m.open || !b) throw new Error(`menu button ${id} not available (menu open: ${m.open})`);
+      const [qx, qy, qz, qw] = m.quaternion;
+      // Panel normal = panel +z rotated by its quaternion.
+      const nx = 2 * (qx * qz + qw * qy), ny = 2 * (qy * qz - qw * qx), nz = 1 - 2 * (qx * qx + qy * qy);
+      const from = { x: b.center.x + nx * 0.35 - 0.05, y: b.center.y + ny * 0.35 - 0.12, z: b.center.z + nz * 0.35 };
+      await aimLeft(from, b.center);
+      await waitFrames(2);
+      await click('trigger');
+    };
+    /** Touches a point with the left controller's tip, pointing down (away from the menu), and pulls the trigger. */
+    const touchWithTip = async (p) => {
+      await page.evaluate((p) => {
+        const c = window.__xrDevice.controllers.left;
+        c.position.set(p.x, p.y, p.z);
+        c.quaternion.set(-Math.SQRT1_2, 0, 0, Math.SQRT1_2); // -z (the ray) points down
+      }, p);
+      await waitFrames(2);
+      await click('trigger');
+    };
+    const lookFrom = async (pos, pitch, yaw = 0) => {
+      await page.evaluate(
+        ([p, pitch, yaw]) => {
+          const d = window.__xrDevice;
+          d.position.set(p[0], p[1], p[2]);
+          // yaw about y, then pitch about x
+          const cy = Math.cos(yaw / 2), sy = Math.sin(yaw / 2), cp = Math.cos(pitch / 2), sp = Math.sin(pitch / 2);
+          d.quaternion.set(cy * sp, sy * cp, -sy * sp, cy * cp);
+        },
+        [pos, pitch, yaw],
+      );
+      await waitFrames(3);
+    };
+
+    // ---------------- Milestone 3 (part 1): the menu and Start ----------------
+    console.log('Menu:');
+    s = await state();
+    check(s.menuOpen, 'the menu opens when the session starts');
+    check(!s.started && s.paintState === 'paused', 'painting waits for Start');
+    await moveVacuum(0.1, 0.1, -0.7, 2);
+    await moveVacuum(0.1, 0.1, -1.0, 2);
+    check((await covered()) === 0, 'nothing is painted before Start');
+    await menuClick('startPause');
+    s = await state();
+    check(s.started && !s.menuOpen && s.paintState === 'painting', 'laser + trigger on "Start" starts painting and closes the menu');
+
+    // ---------------- Milestone 2: coverage painting ----------------
+    console.log('Coverage painting:');
     // Start from a clean slate: hold the thumbstick down to reset.
     await page.evaluate(() => window.__xrDevice.controllers.right.quaternion.set(0, 0, 0, 1));
     await moveVacuum(0, 0.8, -0.3, 2); // lifted: no painting
@@ -191,34 +273,160 @@ function check(cond, message) {
 
     // Pause / resume with a thumbstick click.
     await click('thumbstick');
-    check((await state()).paintState === 'paused', 'thumbstick click pauses painting');
+    s = await state();
+    check(s.paintState === 'paused', `thumbstick click pauses painting${s.paintState === 'paused' ? '' : ` (state ${s.paintState}, toast ${s.toast}, menu ${s.menuOpen}, ${s.fps} fps)`}`);
     const before3 = await covered();
     await moveVacuum(0.6, 0.08, -0.4, 2);
     await moveVacuum(0.6, 0.08, -0.9, 2);
     check((await covered()) === before3, 'nothing is painted while paused');
     await click('thumbstick');
     await waitFrames(2);
-    check((await state()).paintState === 'painting', 'second click resumes painting');
+    s = await state();
+    check(s.paintState === 'painting', `second click resumes painting (state: ${s.paintState}, ${s.fps} fps, covered ${s.coverage.coveredCells})`);
     await moveVacuum(0.6, 0.8, -0.9, 2);
 
-    // Show missed spots (Y on the left controller).
-    await click('y-button');
-    check((await state()).coverage.showMissed, 'Y toggles "show missed spots"');
+    // Show missed spots (X on the left controller).
+    await click('x-button');
+    check((await state()).coverage.showMissed, 'X toggles "show missed spots"');
     await page.screenshot({ path: path.join(OUT, `m2-${ROOM}-missed.png`) });
+
+
+    // ---------------- Milestone 3 (part 2): menu buttons and calibration ----------------
+    console.log('Menu buttons:');
+    await lookFrom([0, 1.6, 0.3], -0.35);
+    await click('y-button');
+    check((await state()).menuOpen, 'Y opens the menu');
+    const head = async () => (await state()).head;
+    await menuClick('widthPlus');
+    await menuClick('widthPlus');
+    await menuClick('depthMinus');
+    let hd = await head();
+    check(Math.abs(hd.width - 0.27) < 1e-6 && Math.abs(hd.depth - 0.07) < 1e-6, `head size buttons step 1 cm (now ${Math.round(hd.width * 100)} × ${Math.round(hd.depth * 100)} cm)`);
+    await menuClick('widthMinus');
+    await menuClick('widthMinus');
+    await menuClick('depthPlus');
+    hd = await head();
+    check(Math.abs(hd.width - 0.25) < 1e-6 && Math.abs(hd.depth - 0.08) < 1e-6, 'and back to 25 × 8 cm');
+
+    await menuClick('toggleMissed');
+    check(!(await state()).coverage.showMissed, '"Missed spots" button toggles them off');
+
+    const coveredBefore = await covered();
+    await menuClick('reset');
+    let m = await menuInfo();
+    check((await covered()) === coveredBefore && m.buttons.find((b) => b.id === 'reset').label === 'Tap again to reset', 'first tap on Reset only asks for confirmation');
+    // Hover over the armed button for the menu screenshot.
+    const resetBtn = m.buttons.find((b) => b.id === 'reset');
+    await aimLeft({ x: resetBtn.center.x - 0.05, y: resetBtn.center.y - 0.15, z: resetBtn.center.z + 0.33 }, resetBtn.center);
+    await waitFrames(3);
+    await page.screenshot({ path: path.join(OUT, `m3-${ROOM}-menu.png`) });
+    // (A software-rendered screenshot can take longer than the 4 s confirm window.)
+    await page.waitForFunction(() => window.__vc.debugMenu().buttons.find((b) => b.id === 'reset').label === 'Reset coverage', null, { timeout: 10000 });
+    // Tap twice in quick succession (the emulator renders at only a few fps here,
+    // so re-aiming between taps could outlast the confirm window).
+    await menuClick('reset');
+    await click('trigger');
+    check((await covered()) === 0 && coveredBefore > 0, `second tap resets coverage (${coveredBefore} → 0 cells)`);
+
+    console.log('Calibration:');
+    // The vacuum: controller strapped to the wand 60 cm up, wand leaning back 45° and turned 20°.
+    const wand = { pos: { x: 0.25, y: 0.6, z: -0.95 }, yaw: 0.35, pitch: -0.8 };
+    const wandQuat = (yaw, pitch) => {
+      const cy = Math.cos(yaw / 2), sy = Math.sin(yaw / 2), cp = Math.cos(pitch / 2), sp = Math.sin(pitch / 2);
+      return [cy * sp, sy * cp, -sy * sp, cy * cp];
+    };
+    const placeVacuum = (pos, q) =>
+      page.evaluate(
+        ([p, q]) => {
+          const c = window.__xrDevice.controllers.right;
+          c.position.set(p.x, p.y, p.z);
+          c.quaternion.set(q[0], q[1], q[2], q[3]);
+        },
+        [pos, q],
+      );
+    await placeVacuum(wand.pos, wandQuat(wand.yaw, wand.pitch));
+    await menuClick('calibrate');
+    s = await state();
+    check(s.calibration && s.calibration.step === 'first' && s.paintState === 'paused', 'Calibrate shows step 1 and stops painting');
+
+    // Error path: two touches 2 cm apart.
+    await touchWithTip({ x: 0.1, y: 0.01, z: -0.5 });
+    check((await state()).calibration.step === 'second', 'first touch moves on to step 2');
+    await touchWithTip({ x: 0.12, y: 0.01, z: -0.5 });
+    s = await state();
+    check(s.calibration.step === 'first' && /apart/.test(s.calibration.message), `implausible touches start over with a reason ("${s.calibration.message}")`);
+
+    // The head lies on the floor in front of the wand, a little skewed: ends A and B.
+    const A = { x: 0.12, y: 0.012, z: -0.52 };
+    const B = { x: 0.39, y: 0.012, z: -0.62 };
+    await touchWithTip(A);
+    await lookFrom([0.3, 1.45, 0.05], -0.75);
+    await page.screenshot({ path: path.join(OUT, `m3-${ROOM}-calibrating.png`) });
+    await touchWithTip(B);
+    s = await state();
+    const mid = { x: (A.x + B.x) / 2, z: (A.z + B.z) / 2 };
+    const ab = Math.hypot(B.x - A.x, B.z - A.z);
+    check(s.calibrated && !s.calibration, `second touch finishes the calibration ("${s.toast}")`);
+    check(Math.abs(s.head.width - Math.round(ab * 100) / 100) < 1e-6, `head width measured as ${Math.round(s.head.width * 100)} cm`);
+    let c = s.footprintCenterRef;
+    check(Math.hypot(c.x - mid.x, c.z - mid.z) < TOL && Math.abs(c.y) < TOL, `head centre lands between the two touches (off by ${(Math.hypot(c.x - mid.x, c.z - mid.z) * 1000).toFixed(1)} mm)`);
+    const abDir = { x: (B.x - A.x) / ab, z: (B.z - A.z) / ab };
+    let ax = s.footprintAxisRef;
+    check(Math.abs(ax.x * abDir.x + ax.z * abDir.z) > 0.999, 'head width axis runs from one touched end to the other');
+    check(Math.abs(s.footprint.heightAboveFloor) < TOL && s.paintState === 'painting', 'head sits on the floor and painting resumes');
+
+    // Turn the vacuum 90° about the vertical through its controller: the head must swing round with it.
+    await placeVacuum(wand.pos, wandQuat(wand.yaw + Math.PI / 2, wand.pitch));
+    await waitFrames(2);
+    s = await state();
+    // Rotating (dx, dz) by +90° about +y gives (dz, -dx).
+    const dx = mid.x - wand.pos.x, dz = mid.z - wand.pos.z;
+    const expected = { x: wand.pos.x + dz, z: wand.pos.z - dx };
+    c = s.footprintCenterRef;
+    ax = s.footprintAxisRef;
+    check(Math.hypot(c.x - expected.x, c.z - expected.z) < TOL, 'head follows when the vacuum turns 90°');
+    check(Math.abs(ax.x * abDir.z - ax.z * abDir.x) > 0.999, 'and its width axis turns 90° too');
+
+    // Lift detection now uses the calibrated head height (15 cm).
+    await placeVacuum({ ...wand.pos, y: wand.pos.y + 0.2 }, wandQuat(wand.yaw, wand.pitch));
+    await waitFrames(2);
+    check((await state()).paintState === 'lifted', 'head 20 cm off the floor counts as lifted');
+    await placeVacuum({ ...wand.pos, y: wand.pos.y + 0.1 }, wandQuat(wand.yaw, wand.pitch));
+    await waitFrames(2);
+    check((await state()).paintState === 'painting', 'head 10 cm up (bumping over a rug) still paints');
+
+    // The menu stays open after calibrating (showing the result); Cancel leaves the calibration alone.
+    check((await state()).menuOpen, 'menu stays open after calibrating, showing the result');
+    await menuClick('calibrate');
+    await menuClick('cancelCalibration');
+    s = await state();
+    check(!s.calibration && s.calibrated && s.paintState !== 'paused', 'Cancel ends calibration and resumes as before');
+    await menuClick('close');
+    check(!(await state()).menuOpen, '"Close menu" closes it');
+
+    // The calibration and head size survive a reload.
+    await page.reload();
+    await page.waitForFunction(() => window.__vc?.debugState.floorSource === 'scene', null, { timeout: 30000 });
+    s = await state();
+    check(s.calibrated && Math.abs(s.head.width - Math.round(ab * 100) / 100) < 1e-6, 'calibration is remembered after reloading');
 
     // Without a room scan the app must fall back to a manual floor that the
     // menu controller's thumbstick can raise/lower.
     console.log('No room scan:');
+    await page.close(); // stop the first session so the two don't share the CPU
     const page2 = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     page2.on('pageerror', (e) => errors.push(e.message));
     await page2.goto(`http://localhost:${PORT}/?emulate=1&devui=0&autostart=1&room=none`);
     await page2.waitForFunction(() => window.__vc?.debugState.floorSource === 'manual', null, { timeout: 15000 });
     check(true, 'falls back to a manual floor after waiting for a scan');
-    await page2.evaluate(() => window.__xrDevice.controllers.left.updateAxes('thumbstick', 0, -1)); // push forward
-    await page2.waitForTimeout(1000);
+    // Push the stick forward until the floor has risen 2 cm (its speed depends on the frame rate here).
+    await page2.evaluate(() => window.__xrDevice.controllers.left.updateAxes('thumbstick', 0, -1));
+    await page2.waitForFunction(() => window.__vc.debugState.footprintCenterRef.y > 0.02, null, { timeout: 20000 });
     await page2.evaluate(() => window.__xrDevice.controllers.left.updateAxes('thumbstick', 0, 0));
+    await page2.waitForTimeout(500);
     const h = await page2.evaluate(() => window.__vc.debugState.footprintCenterRef.y);
-    check(h > 0.02 && h < 0.08, `thumbstick raises the manual floor (now ${(h * 100).toFixed(0)} cm)`);
+    check(h > 0.02 && h < 0.1, `thumbstick raises the manual floor (now ${(h * 100).toFixed(0)} cm)`);
+    check(await page2.evaluate(() => window.__vc.debugMenu().buttons.some((b) => b.id === 'spaceSetup')), 'menu offers "Run Space Setup" without a room scan');
 
     check(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
     console.log(`Screenshots in ${OUT}`);
