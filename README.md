@@ -6,6 +6,9 @@ the vacuum head has passed over, so you can see the spots you missed.
 One Touch controller is strapped to the vacuum near the floor head. The app projects it straight down onto the floor
 and models the head as a rectangle (25 × 8 cm by default). The other controller stays in your free hand for the menu.
 
+It shows the % of the floor covered and how long you've been at it, remembers a run so you can continue it later, and
+keeps a short history of past runs.
+
 It's a **WebXR** app that runs in Quest Browser. Nothing gets installed on the headset; you open a URL.
 
 ![Milestone 3 in the desktop emulator: the floating menu, aimed at with the free-hand controller's laser, above a vacuumed strip painted green; furniture footprints in orange](docs/m3-menu.jpg)
@@ -16,8 +19,8 @@ It's a **WebXR** app that runs in Quest Browser. Nothing gets installed on the h
 | --- | --- | --- |
 | 1 | Passthrough, floor + furniture from Space Setup, marker following the controller on the floor | ✅ done |
 | 2 | Coverage painting (5 cm grid, GPU texture), pass count, missed spots, live % covered | ✅ done |
-| 3 | Calibration + menu (Start/Pause, Reset, Calibrate, head size, missed spots) | ✅ built, testing on the headset |
-| 4 | Stats (% covered, time) + persistence (same grid next time, history) | next |
+| 3 | Calibration + menu (Start/Pause, Reset, Calibrate, head size, missed spots) | ✅ done |
+| 4 | Stats (% covered, time) + persistence (same grid next time, history) | ✅ built, testing on the headset |
 
 Later: hand-tracking fallback, "done" celebration at 95 %, lane guides, per-room profiles.
 
@@ -81,7 +84,7 @@ URL options:
 
 ### Tests
 ```bash
-npm test            # unit tests: geometry, floor projection, head footprint, coverage, calibration
+npm test            # unit tests: geometry, floor projection, head footprint, coverage, calibration, saving
 npm run test:e2e    # end-to-end in the Quest 3 emulator; screenshots in test-results/
 ```
 The end-to-end test needs Playwright: `npm i -D playwright && npx playwright install chromium`.
@@ -101,6 +104,7 @@ src/
   room/
     room-model.ts         planes + meshes → floor frame, room outline, furniture footprints
     floor-frame.ts        the floor's coordinate frame (scene floor plane, or manual height)
+    floor-anchor.ts       persistent spatial anchor that pins the manual floor to the room
     geometry.ts           2D polygon helpers (hull, area, point-in-polygon)
   tracking/
     vacuum-tracker.ts     controller pose → head rectangle on the floor
@@ -109,6 +113,8 @@ src/
   coverage/
     coverage-grid.ts      5 cm cells: which ones count (mask), passes per cell, % covered
     coverage-painter.ts   stamps the head into the grid each frame, filling gaps between frames
+  session/
+    store.ts              saved run (coverage + time) and history in localStorage
   ui/                     floating menu (canvas panel + laser pointer)
   view/                   coverage layer (shader), outline/furniture view, head marker, status panel, touch rings
   xr/                     session features, controller roles + buttons, desktop emulator loader
@@ -117,7 +123,7 @@ tests/unit, tests/e2e     vitest unit tests, Playwright + emulator smoke test
 
 **Coordinate spaces.** WebXR poses come in the `local-floor` reference space, which is reset every session.
 Everything on the floor is built in the floor plane's own frame instead. That frame is stored with your room scan, so
-it's the same every session, and milestone 4 uses it to line the coverage grid up again next time.
+it's the same every session, which is what lines the coverage grid up again next time (see *Runs* below).
 
 **Floor and furniture.** The floor is the largest plane labelled `floor`. Furniture comes from labelled 3D volumes
 (`mesh-detection`): each volume is projected onto the floor and its convex hull is the footprint. Volumes whose bottom
@@ -127,6 +133,8 @@ mask anything.
 
 **No room scan?** After 3 seconds without a floor plane, the app uses a manual floor at the headset's floor level. The
 menu then offers **Run Space Setup**, and the free-hand controller's **thumbstick** (up/down) adjusts the floor height.
+The manual floor sits on a persistent spatial anchor, so it's in the same place next time (see *Lining the grid up
+next time* below).
 
 **Head footprint.** Two numbers describe how the controller sits on the vacuum, both in the controller's own space: where
 the head centre is, and which direction runs along the head's width. Each frame they're carried along with the
@@ -150,16 +158,31 @@ the last frame, the stamps in between are filled in too, so fast strokes and dro
 stops while the controller is out of the headset cameras' view, held more than 50 cm above the floor, or paused. A
 jump of more than 50 cm between frames is treated as a tracking glitch and the gap isn't filled.
 
+**Runs, time and history.** A *run* starts when you press Start and ends when you reset or start a new one. Its time
+counts only while painting isn't paused (a frame adds at most 0.5 s, so time with the headset off doesn't count). The
+run (pass counts, time, grid layout) is saved every 10 s, when you pause, and when the session ends or the page is
+hidden, run-length encoded into a few KB of the browser's `localStorage`. Each save also updates the run's history
+entry (date, % covered, duration, area). Runs under 1 % aren't kept, and the history keeps the last 30.
+
+**Lining the grid up next time.** The coverage is stored in floor coordinates, together with which floor frame it was
+painted in. With a room scan, that frame is the scan's floor plane. The headset keeps scene data as spatial anchors and
+reports the floor plane at the same physical spot every session, so the grid lands where it was. Without a room scan,
+the app creates its own **persistent spatial anchor** (`XRAnchor.requestPersistentHandle()`) at the manual floor's
+origin the first time, stores its handle, and restores it (`XRSession.restorePersistentAnchor()`) on later visits; the
+manual floor and its grid are placed relative to it. The manual floor height is saved relative to the anchor. A saved
+run is offered as **Continue** only if it's less than 12 hours old, has some coverage, was painted in the same floor
+frame, and the grid has exactly the same layout (a new room scan changes it).
+
 **Drawing it.** The grid is one floor-sized quad with a two-channel texture (passes, counts), one texel per cell. The
 texture is uploaded only on frames where a cell changed, at most about 80 KB for a 10 × 10 m room. A small shader
 turns it into colour: soft green after one pass, deep green after three, and pulsing orange on uncovered cells when
 "missed spots" is on. Bilinear filtering softens the cell edges into strokes. There are no per-cell objects, so the
 cost doesn't grow with room size.
 
-## Testing on the headset (milestone 3)
+## Using it
 
-1. Open the app URL in Quest Browser and check the build time at the bottom of the page (it should say v0.3.0). Pick
-   which controller is on the vacuum and press **Enter mixed reality**.
+1. Open the app URL in Quest Browser. Pick which controller is on the vacuum and press **Enter mixed reality**. Your
+   recent sessions are listed on that page.
 2. **The menu** opens in front of you. Aim at it with the free-hand controller's laser and pull the **trigger** to press
    a button. **Y / B** opens and closes it. It stays where it is while you use it, and follows if you walk away.
 3. **Calibrate** (once; it's remembered):
@@ -168,11 +191,12 @@ cost doesn't grow with room size.
    3. Touch one end of the head with that tip and pull the trigger. A white ring marks it.
    4. Touch the other end and pull the trigger. The panel says **Calibrated ✓ head N cm wide** and the head width is
       set to what you measured.
-4. Press **Start** and vacuum. Painting only begins once you've pressed Start.
+4. Press **Start** and vacuum, or **Continue** to pick up a run from earlier (offered for 12 hours). The status panel
+   above your free-hand controller shows **Covered N % of X m² · m:ss**.
 
-Menu buttons: **Start / Pause / Resume**, **Reset coverage** (tap twice to confirm), **Calibrate head**, **Missed spots**
-on/off, **Room outline** on/off (or **Run Space Setup** without a room scan), **head width and depth** in 1 cm steps,
-**Close**.
+Menu buttons: **Start / Pause / Resume** (or **Continue** / **Start new** when there's a saved run), **Reset coverage**
+(tap twice to confirm; starts a new run), **Calibrate head**, **Missed spots** on/off, **Room outline** on/off (or **Run
+Space Setup** without a room scan), **head width and depth** in 1 cm steps, **History**, **Close**.
 
 Shortcuts on the free-hand controller:
 
@@ -181,19 +205,27 @@ Shortcuts on the free-hand controller:
 | **Y / B** | Open / close the menu |
 | **Trigger** | Press the menu button under the laser (during calibration: record a touch) |
 | **X / A** | Missed spots on/off |
-| **Thumbstick click** | Start / pause painting |
+| **Thumbstick click** | Start (continues a saved run if there is one) / pause / resume |
 | **Hold thumbstick down 1.5 s** | Reset coverage |
 
+## Testing on the headset (milestone 4)
+
+1. Check the bottom of the start page says **v0.4.0**, then enter mixed reality and press **Start**.
+2. Vacuum part of the room. The panel shows the time ticking next to the %; pause (thumbstick click) and it stops.
+3. Leave mixed reality (or take the headset off for a bit). Back on the start page, **Recent sessions** lists the run.
+4. Enter again. The menu offers **Continue (N %)**: press it. The green should reappear exactly where you vacuumed, and
+   the time carries on from where it was.
+5. Menu › **History** lists your runs. **Reset coverage** or **Start new** begins a fresh run; the old one stays listed.
+
 What you should see:
-- After calibrating, the cyan rectangle sits on the real head and turns with it as you steer.
-- The painted strip is as wide as the head and lines up with where it actually went.
-- Tipping the vacuum up past about 15 cm stops painting ("vacuum lifted").
-- Your controller buzzes lightly when you press a menu button.
+- After Continue, the painted areas line up with the real floor to within a few cm, even if you entered the session
+  standing somewhere else in the room.
+- Runs under 1 % don't appear in the history.
 
 Things to report back:
-- Is the head rectangle still offset after calibrating? Roughly how far, and in which direction?
-- Is the menu comfortable to reach and read? Too big, too small, too close?
-- Does the calibration survive leaving and re-entering mixed reality?
+- Does Continue line the coverage up with the floor? If not, how far off is it?
+- Is the time about right (it doesn't count while paused)?
+- Anything in the history that looks wrong (date, %, duration)?
 
 ## Troubleshooting
 - **"Mixed reality not available"**: open the page in Quest Browser on the headset, not on your PC (or add `?emulate=1`
@@ -207,5 +239,8 @@ Things to report back:
   above the floor. Calibrate (the limit then applies to the head itself), or strap it lower.
 - **Calibration says "The vacuum moved between the two touches"**: the vacuum controller moved more than 3 cm. Lean the
   vacuum against something, or hold the wand still with your vacuum hand while you touch with the other.
+- **No "Continue" button**: the saved run is more than 12 hours old, had no coverage, or the room no longer matches
+  (Space Setup was run again, or you're in a different room). Without a room scan it also needs the floor anchor, which
+  shows as "· anchored" on the status panel.
 - **Head rectangle is in the wrong place after switching controllers**: the calibration belongs to the controller it
   was made with. Calibrate again after changing which controller is on the vacuum.

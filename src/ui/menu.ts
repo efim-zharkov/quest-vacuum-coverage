@@ -1,4 +1,5 @@
 import { Matrix4, Vector3 } from 'three';
+import { formatDate, formatDuration, type HistoryEntry } from '../session/store';
 import { CanvasPanel, type PanelButton, type PanelContent, type PanelHit, type PanelText } from './canvas-panel';
 
 /** Everything the menu displays, taken from the app each frame. */
@@ -20,10 +21,22 @@ export interface MenuModel {
   menuButtonName: string;
   /** Non-null while the calibration is running. */
   calibration: { step: 'first' | 'second'; message: { text: string; kind: 'info' | 'error' } | null } | null;
+  /** A saved run that can be continued (only before starting). */
+  resumable: { percent: number; activeSeconds: number } | null;
+  /** Which page is showing. */
+  page: MenuPage;
+  /** Past runs, newest first (for the history page). */
+  history: readonly HistoryEntry[];
 }
+
+export type MenuPage = 'main' | 'history';
 
 export type MenuAction =
   | 'startPause'
+  | 'continue'
+  | 'startNew'
+  | 'showHistory'
+  | 'back'
   | 'reset'
   | 'calibrate'
   | 'cancelCalibration'
@@ -78,7 +91,7 @@ export class Menu {
     if (!this.isOpen) return;
     this.head.setFromMatrixPosition(viewer);
     if (this.head.distanceTo(this.panel.object.position) > MENU_FOLLOW_DISTANCE) this.place(viewer);
-    this.panel.setContent(model.calibration ? calibrationContent(model) : mainContent(model));
+    this.panel.setContent(model.calibration ? calibrationContent(model) : model.page === 'history' ? historyContent(model) : mainContent(model));
   }
 
   /** Hit-tests the pointer ray and highlights the button under it. */
@@ -135,8 +148,15 @@ function mainContent(m: MenuModel): PanelContent {
   }
 
   const startLabel = !m.started ? '▶  Start' : m.paused ? '▶  Resume' : '❚❚  Pause';
+  const startRow: PanelButton[] =
+    !m.started && m.resumable
+      ? [
+          { id: 'continue', label: `↻  Continue (${Math.floor(m.resumable.percent)} %)`, rect: { ...COL_L, y: 200, h: 150 }, kind: 'primary' },
+          { id: 'startNew', label: '▶  Start new', rect: { ...COL_R, y: 200, h: 150 } },
+        ]
+      : [{ id: 'startPause', label: startLabel, rect: { ...FULL, y: 200, h: 150 }, kind: m.started && !m.paused ? 'normal' : 'primary' }];
   const buttons: PanelButton[] = [
-    { id: 'startPause', label: startLabel, rect: { ...FULL, y: 200, h: 150 }, kind: m.started && !m.paused ? 'normal' : 'primary' },
+    ...startRow,
     {
       id: 'reset',
       label: m.resetArmed ? 'Tap again to reset' : 'Reset coverage',
@@ -162,9 +182,38 @@ function mainContent(m: MenuModel): PanelContent {
     { id: 'widthPlus', label: '+', rect: { x: 854, y: 705, w: 130, h: 110 } },
     { id: 'depthMinus', label: '–', rect: { x: 560, y: 845, w: 130, h: 110 } },
     { id: 'depthPlus', label: '+', rect: { x: 854, y: 845, w: 130, h: 110 } },
-    { id: 'close', label: `Close menu (${m.menuButtonName})`, rect: { ...FULL, y: 1120, h: 120 } },
+    { id: 'showHistory', label: 'History', rect: { ...COL_L, y: 1120, h: 120 } },
+    { id: 'close', label: `Close menu (${m.menuButtonName})`, rect: { ...COL_R, y: 1120, h: 120 } },
   ];
   return { texts, buttons };
+}
+
+/** Past runs: date, % covered, vacuuming time, floor area. */
+function historyContent(m: MenuModel): PanelContent {
+  const texts: PanelText[] = [{ text: 'History', x: 48, y: 92, size: 58, bold: true }];
+  const rows = m.history.slice(0, 12);
+  if (rows.length === 0) {
+    texts.push({ text: 'No sessions yet. Runs appear here once they cover at least 1 % of the floor.', x: 48, y: 200, size: 42, wrap: 928, color: '#aab4c0' });
+  } else {
+    const head = { y: 175, size: 34, color: '#aab4c0' };
+    texts.push(
+      { text: 'Started', x: 48, ...head },
+      { text: 'Covered', x: 640, ...head, align: 'right' },
+      { text: 'Time', x: 830, ...head, align: 'right' },
+      { text: 'Area', x: 976, ...head, align: 'right' },
+    );
+    rows.forEach((e, i) => {
+      const y = 245 + i * 72;
+      const color = e.percent >= 95 ? '#9df5a8' : '#e8eef5';
+      texts.push(
+        { text: formatDate(e.startedAt), x: 48, y, size: 40 },
+        { text: `${Math.floor(e.percent)} %`, x: 640, y, size: 40, bold: true, align: 'right', color },
+        { text: formatDuration(e.durationSeconds), x: 830, y, size: 40, align: 'right' },
+        { text: `${e.areaM2.toFixed(0)} m²`, x: 976, y, size: 40, align: 'right', color: '#aab4c0' },
+      );
+    });
+  }
+  return { texts, buttons: [{ id: 'back', label: '‹  Back', rect: { ...FULL, y: 1120, h: 120 } }] };
 }
 
 function calibrationContent(m: MenuModel): PanelContent {

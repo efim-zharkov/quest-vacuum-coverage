@@ -79,6 +79,41 @@ input[type='radio'] {
   color: #ffd27a;
 }
 
+#history h2 {
+  font-size: 1.2rem;
+  margin: 2rem 0 0.5rem;
+}
+
+#history table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+#history th,
+#history td {
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid #2b3440;
+  text-align: right;
+}
+
+#history th {
+  font-weight: 500;
+  font-size: 0.95rem;
+  color: #8796a5;
+}
+
+#history th:first-child,
+#history td:first-child {
+  text-align: left;
+  padding-left: 0;
+}
+
+#history td.done {
+  color: #9df5a8;
+  font-weight: 700;
+}
+
 details {
   margin-top: 1.5rem;
   color: #b9c4d0;

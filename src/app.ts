@@ -2,13 +2,27 @@ import { Group, Matrix4, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from
 import { CONFIG } from './config';
 import { CoverageGrid } from './coverage/coverage-grid';
 import { CoveragePainter, type PaintState } from './coverage/coverage-painter';
+import { FloorAnchor } from './room/floor-anchor';
 import { centroid, polygonArea } from './room/geometry';
 import { RoomModel } from './room/room-model';
+import {
+  canResume,
+  decodePasses,
+  encodePasses,
+  formatDuration,
+  loadHistory,
+  loadRun,
+  newRunId,
+  recordHistory,
+  saveRun,
+  type HistoryEntry,
+  type SavedRun,
+} from './session/store';
 import { HEAD_LIMITS, saveSettings, type Settings } from './settings';
 import { CalibrationFlow } from './tracking/calibration-flow';
 import { VacuumTracker, type HeadFootprint } from './tracking/vacuum-tracker';
 import { LaserPointer } from './ui/laser';
-import { Menu, type MenuAction, type MenuModel } from './ui/menu';
+import { Menu, type MenuAction, type MenuModel, type MenuPage } from './ui/menu';
 import { CoverageView } from './view/coverage-view';
 import { FloorDebugView } from './view/floor-debug-view';
 import { HeadMarker } from './view/head-marker';
@@ -49,6 +63,7 @@ export class App {
   private readonly menu = new Menu();
   private readonly laser = new LaserPointer();
   private readonly fps = new FpsMeter();
+  private readonly floorAnchor = new FloorAnchor();
 
   private session: XRSession | null = null;
   private grid: CoverageGrid | null = null;
@@ -56,8 +71,21 @@ export class App {
   private gridRoomVersion = -1;
   private paintState: PaintState = 'waiting';
   private footprint: HeadFootprint | null = null;
-  /** False until the user presses Start for the first time this session. */
-  private started = false;
+  /**
+   * The vacuuming run in progress: null until Start or Continue. A run can
+   * span several visits (Continue), so it has its own id and active time.
+   */
+  private run: { id: string; startedAt: string; activeSeconds: number } | null = null;
+  /** The run saved last time, while it may still be offered as "Continue". */
+  private savedRun: SavedRun | null = null;
+  /** `savedRun` if it can be continued in the room as currently detected. */
+  private resumable: SavedRun | null = null;
+  private history: HistoryEntry[] = [];
+  private menuPage: MenuPage = 'main';
+  /** performance.now() of the last save. */
+  private lastSaveAt = 0;
+  /** XR time (ms) of the previous frame, for the run timer. */
+  private prevFrameTime = 0;
   /** Non-null while calibrating. */
   private calibration: CalibrationFlow | null = null;
   /** Whether painting was paused before calibration started (restored afterwards). */
@@ -106,6 +134,17 @@ export class App {
     ui.add(this.hud.object, this.menu.panel.object);
     this.laser.object.renderOrder = 101; // the laser on top of the menu
     this.scene.add(this.floorGroup, ui, this.laser.object);
+
+    // Save the run if the page is closed or hidden (e.g. the browser tab is closed from the system menu).
+    window.addEventListener('pagehide', () => this.persist());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') this.persist();
+    });
+  }
+
+  /** True once the user pressed Start (or Continue) this session. */
+  private get started(): boolean {
+    return this.run !== null;
   }
 
   get running(): boolean {
@@ -119,7 +158,14 @@ export class App {
     this.room = new RoomModel();
     this.grid = null;
     this.gridRoomVersion = -1;
-    this.started = false;
+    this.run = null;
+    this.savedRun = loadRun();
+    this.resumable = null;
+    this.history = loadHistory();
+    this.menuPage = 'main';
+    this.prevFrameTime = 0;
+    this.floorAnchor.begin(session);
+    this.room.manualHeight = this.floorAnchor.storedHeight;
     this.painter.paused = true; // until Start
     this.calibration = null;
     this.roomCaptureRequested = false;
@@ -131,7 +177,12 @@ export class App {
     this.tracker.applyCalibration(this.settings.calibration, this.settings.vacuumHand);
     this.openMenuOnNextFrame = true;
 
+    session.addEventListener('visibilitychange', () => {
+      // Headset taken off or the system menu opened: a good moment to save.
+      if (session.visibilityState !== 'visible') this.persist();
+    });
     session.addEventListener('end', () => {
+      this.persist();
       this.renderer.setAnimationLoop(null);
       this.session = null;
       this.menu.close();
@@ -167,10 +218,14 @@ export class App {
       this.menu.open(this.viewer);
     }
 
-    // 1. Inputs and room understanding.
+    // 1. Inputs and room understanding. Without a room scan, the manual floor
+    //    sits on a persistent anchor so it's in the same place every visit.
     this.input.update(session, frame, refSpace);
+    this.room.manualBase = this.floorAnchor.update(frame, refSpace);
     this.room.update(frame, refSpace, time);
+    if (this.room.source === 'manual') this.floorAnchor.require();
     this.syncGrid();
+    this.updateRun(time);
     const menuHit = this.menu.pointer(this.input.menu.rayPose);
     this.handleInput(time, menuHit?.buttonId ?? null, menuHit !== null);
 
@@ -280,13 +335,30 @@ export class App {
     this.input.menu.pulse(0.3, 25);
     switch (action) {
       case 'startPause':
-        if (!this.started || this.painter.paused) {
-          this.started = true;
-          this.painter.paused = false;
-          this.closeMenu(); // get out of the way and vacuum
+        if (!this.run) {
+          if (this.resumable) this.continueRun();
+          else this.startNewRun();
+          this.go();
+        } else if (this.painter.paused) {
+          this.go();
         } else {
           this.painter.paused = true;
+          this.persist();
         }
+        break;
+      case 'continue':
+        if (!this.run && this.resumable) this.continueRun();
+        this.go();
+        break;
+      case 'startNew':
+        if (!this.run) this.startNewRun();
+        this.go();
+        break;
+      case 'showHistory':
+        this.menuPage = 'history';
+        break;
+      case 'back':
+        this.menuPage = 'main';
         break;
       case 'reset':
         if (performance.now() < this.resetArmedUntil) this.resetCoverage();
@@ -327,14 +399,105 @@ export class App {
 
   private closeMenu(): void {
     if (this.calibration) this.endCalibration();
+    this.menuPage = 'main';
     this.menu.close();
   }
 
+  /** Unpauses painting and gets the menu out of the way. */
+  private go(): void {
+    this.painter.paused = false;
+    this.closeMenu();
+  }
+
+  /** Clears the coverage. During a run, that run ends (it stays in the history) and a new one begins. */
   private resetCoverage(): void {
-    this.grid?.reset();
+    if (this.run) {
+      this.persist(); // final state of the old run, for the history
+      this.grid?.reset();
+      this.startNewRun();
+    } else {
+      this.grid?.reset();
+    }
     this.resetArmedUntil = 0;
     this.showToast('Coverage reset.');
     this.input.menu.pulse(0.6, 60);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Runs: timer, saving, continuing
+  // ---------------------------------------------------------------------------
+
+  /** Per frame: advances the run timer, saves now and then, and works out whether "Continue" is possible. */
+  private updateRun(time: number): void {
+    // Real time between frames, capped so a gap (headset off, frames stalled) doesn't count.
+    const dt = this.prevFrameTime ? Math.min(Math.max((time - this.prevFrameTime) / 1000, 0), CONFIG.maxTimerStepSeconds) : 0;
+    this.prevFrameTime = time;
+
+    if (this.run) {
+      if (!this.painter.paused) this.run.activeSeconds += dt;
+      if (performance.now() - this.lastSaveAt > CONFIG.saveIntervalSeconds * 1000) this.persist();
+      this.resumable = null;
+      return;
+    }
+    const grid = this.grid;
+    const saved = this.savedRun;
+    this.resumable = saved && grid && canResume(saved, { spec: grid.spec, frameKey: this.frameKey() }) ? saved : null;
+  }
+
+  /** Which floor frame the grid lives in, for matching saved coverage to the room. */
+  private frameKey(): string {
+    if (this.room.source === 'scene') return 'scene';
+    return this.floorAnchor.frameKey ?? 'manual';
+  }
+
+  private startNewRun(): void {
+    this.grid?.reset();
+    this.run = { id: newRunId(), startedAt: new Date().toISOString(), activeSeconds: 0 };
+    this.savedRun = null; // superseded; it stays in the history
+    this.persist();
+  }
+
+  private continueRun(): void {
+    const saved = this.resumable;
+    const grid = this.grid;
+    const passes = saved && grid ? decodePasses(saved.passes, grid.passes.length) : null;
+    if (!saved || !grid || !passes) {
+      this.startNewRun();
+      this.showToast('The saved run could not be loaded; starting a new one.');
+      return;
+    }
+    grid.loadPasses(passes);
+    this.run = { id: saved.id, startedAt: saved.startedAt, activeSeconds: saved.activeSeconds };
+    this.savedRun = null;
+    this.showToast(`Continuing: ${Math.floor(grid.coverage * 100)} % covered in ${formatDuration(saved.activeSeconds)}`);
+    this.persist();
+  }
+
+  /**
+   * Saves the run (coverage, time) for "Continue" next time and updates its
+   * history entry. Cheap enough to call every few seconds: a few KB.
+   */
+  private persist(): void {
+    if (this.room.source === 'manual') this.floorAnchor.saveHeight(this.room.manualHeight);
+    const run = this.run;
+    if (!run) return;
+    this.lastSaveAt = performance.now();
+    const grid = this.grid;
+    if (!grid) return;
+    const percent = grid.coverage * 100;
+    saveRun({
+      v: 1,
+      id: run.id,
+      startedAt: run.startedAt,
+      savedAt: new Date().toISOString(),
+      activeSeconds: run.activeSeconds,
+      frameKey: this.frameKey(),
+      spec: grid.spec,
+      passes: encodePasses(grid.passes),
+      percent,
+      areaM2: grid.paintableArea,
+    });
+    this.history = recordHistory({ id: run.id, startedAt: run.startedAt, durationSeconds: run.activeSeconds, percent, areaM2: grid.paintableArea });
   }
 
   // ---------------------------------------------------------------------------
@@ -405,11 +568,12 @@ export class App {
     const pct = Math.floor(this.grid.coverage * 100);
     const [label, color] =
       this.paintState === 'paused' && !this.started
-        ? ['ready, press Start', '#7fe3ff']
+        ? [this.resumable ? 'ready: Continue or Start new' : 'ready, press Start', '#7fe3ff']
         : this.paintState === 'paused' && this.calibration
           ? ['calibrating', '#7fe3ff']
           : PAINT_STATE_TEXT[this.paintState];
-    return { text: `Covered ${pct} % of ${this.grid.paintableArea.toFixed(1)} m² · ${label}`, color };
+    const time = this.run ? ` · ${formatDuration(this.run.activeSeconds)}` : '';
+    return { text: `Covered ${pct} % of ${this.grid.paintableArea.toFixed(1)} m²${time} · ${label}`, color };
   }
 
   private menuModel(): MenuModel {
@@ -427,6 +591,9 @@ export class App {
       resetArmed: performance.now() < this.resetArmedUntil,
       menuButtonName: this.input.menu.secondaryName,
       calibration: this.calibration ? { step: this.calibration.step, message: this.calibration.message } : null,
+      resumable: this.resumable ? { percent: this.resumable.percent, activeSeconds: this.resumable.activeSeconds } : null,
+      page: this.menuPage,
+      history: this.history,
     };
   }
 
@@ -445,7 +612,8 @@ export class App {
       lines.push({ text: 'Floor: looking for your room scan…', color: '#ffd27a' });
     } else {
       const why = room.planeDetectionGranted ? 'no room scan found' : 'spatial data not shared';
-      lines.push({ text: `Floor: manual (${why}) ${formatCm(room.manualHeight, true)}`, color: '#ffb36b' });
+      const anchored = this.floorAnchor.frameKey ? ' · anchored' : '';
+      lines.push({ text: `Floor: manual (${why}) ${formatCm(room.manualHeight, true)}${anchored}`, color: '#ffb36b' });
     }
 
     const status = this.coverageStatus();
@@ -505,6 +673,13 @@ export class App {
       menuTipRef: this.input.menu.rayPose ? new Vector3().setFromMatrixPosition(this.input.menu.rayPose) : null,
       frame: this.frameCount,
       started: this.started,
+      run: this.run ? { ...this.run } : null,
+      resumable: this.resumable ? { percent: this.resumable.percent, activeSeconds: this.resumable.activeSeconds } : null,
+      frameKey: this.frameKey(),
+      floorAnchor: { state: this.floorAnchor.state, uuid: this.floorAnchor.uuid },
+      manualHeight: this.room.manualHeight,
+      menuPage: this.menuPage,
+      historyCount: this.history.length,
       paintState: this.paintState,
       calibrated: this.tracker.calibrated,
       calibration: this.calibration ? { step: this.calibration.step, message: this.calibration.message?.text ?? null } : null,

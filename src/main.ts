@@ -1,5 +1,6 @@
 import './style.css';
 import { App } from './app';
+import { formatDate, formatDuration, loadHistory } from './session/store';
 import { loadSettings, saveSettings, type Hand } from './settings';
 import { isArSupported } from './xr/session';
 
@@ -14,9 +15,34 @@ const enterButton = document.querySelector<HTMLButtonElement>('#enter')!;
 const statusText = document.querySelector<HTMLParagraphElement>('#status')!;
 const buildText = document.querySelector<HTMLSpanElement>('#build')!;
 const emulatorLink = document.querySelector<HTMLAnchorElement>('#emulator-link')!;
+const historySection = document.querySelector<HTMLElement>('#history')!;
+
+/** Fills the "Recent sessions" table from the stored history (newest first). */
+function renderHistory(): void {
+  const entries = loadHistory().slice(0, 10);
+  historySection.hidden = entries.length === 0;
+  const rows = entries.map((e) => {
+    const tr = document.createElement('tr');
+    const cells: [string, string?][] = [
+      [formatDate(e.startedAt)],
+      [`${Math.floor(e.percent)} %`, e.percent >= 95 ? 'done' : undefined],
+      [formatDuration(e.durationSeconds)],
+      [`${e.areaM2.toFixed(0)} m²`],
+    ];
+    for (const [text, cls] of cells) {
+      const td = document.createElement('td');
+      td.textContent = text;
+      if (cls) td.className = cls;
+      tr.append(td);
+    }
+    return tr;
+  });
+  historySection.querySelector('tbody')!.replaceChildren(...rows);
+}
 
 async function boot(): Promise<void> {
   buildText.textContent = `v${__APP_VERSION__} · built ${__BUILD_TIME__}`;
+  renderHistory();
   if (emulate) {
     emulatorLink.textContent = 'Leave the emulator';
     emulatorLink.href = location.pathname;
@@ -40,6 +66,7 @@ async function boot(): Promise<void> {
   const app = new App(settings, { emulated: emulate }, () => {
     document.body.classList.remove('in-xr');
     enterButton.disabled = false;
+    renderHistory();
   });
   (window as unknown as { __vc: App }).__vc = app; // console debugging + automated tests
 

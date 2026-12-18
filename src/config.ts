@@ -93,6 +93,13 @@ export const CONFIG = {
   /** Reject calibrations where the head is further than this from the vacuum controller (m). */
   calibrationMaxOffset: 1.5,
 
+  // --- Runs and saving ------------------------------------------------------
+
+  /** Save the run (coverage + time) this often while vacuuming (s). */
+  saveIntervalSeconds: 10,
+  /** The run timer adds at most this much per frame (s), so gaps (headset off) don't count. */
+  maxTimerStepSeconds: 0.5,
+
   /** Holding the menu thumbstick down this long (s) resets the coverage. */
   resetHoldSeconds: 1.5,
 } as const;

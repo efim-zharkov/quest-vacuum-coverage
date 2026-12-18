@@ -33,9 +33,13 @@ export class FloorFrame {
     this.refToFloor.copy(this.floorToRef).invert();
   }
 
-  /** A horizontal floor at the given height in reference space, axes aligned with it. */
-  setManual(height: number): void {
+  /**
+   * A horizontal floor at `height` above a level base pose: the manual floor's
+   * persistent anchor, or (without one) the reference-space origin.
+   */
+  setManual(height: number, base: Matrix4 | null = null): void {
     this.floorToRef.makeTranslation(0, height, 0);
+    if (base) this.floorToRef.premultiply(base);
     this.refToFloor.copy(this.floorToRef).invert();
   }
 

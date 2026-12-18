@@ -105,6 +105,14 @@ export class CoverageGrid {
     this.recount();
   }
 
+  /** Replaces all pass counts (e.g. with a saved run's), and recounts the coverage. */
+  loadPasses(passes: Uint8Array): void {
+    if (passes.length !== this.passes.length) throw new Error('pass data does not match grid');
+    this.passes.set(passes);
+    this.lastHit.fill(-1e9);
+    this.recount();
+  }
+
   /** Index of the cell containing a floor-local point, or -1 if outside the grid. */
   cellIndexAt(x: number, z: number): number {
     const { originX, originZ, cols, rows, cellSize } = this.spec;

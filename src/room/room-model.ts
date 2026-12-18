@@ -34,8 +34,14 @@ export class RoomModel {
   obstacles: Obstacle[] = [];
   /** Incremented whenever boundary/obstacles change, so views know to rebuild. */
   version = 0;
-  /** Floor height used in manual mode (metres, in reference space). */
+  /** Floor height used in manual mode (metres, relative to `manualBase`). */
   manualHeight = 0;
+  /**
+   * Level pose the manual floor sits on: the persistent floor anchor once it is
+   * available (so the grid lands in the same place every visit), otherwise
+   * null for the reference-space origin. Set by the app each frame.
+   */
+  manualBase: Matrix4 | null = null;
   /** True once the browser has granted plane detection (detectedPlanes exists). */
   planeDetectionGranted = false;
 
@@ -70,7 +76,7 @@ export class RoomModel {
     }
 
     // No room scan (yet): keep a usable floor so the marker still works.
-    this.floor.setManual(this.manualHeight);
+    this.floor.setManual(this.manualHeight, this.manualBase);
     if (this.source === 'searching' && timeMs - this.startTime > CONFIG.sceneWaitMs) {
       this.source = 'manual';
       this.boundary = null;
@@ -83,7 +89,7 @@ export class RoomModel {
   adjustManualHeight(delta: number): void {
     if (this.source === 'scene') return;
     this.manualHeight = Math.max(-0.5, Math.min(0.5, this.manualHeight + delta));
-    this.floor.setManual(this.manualHeight);
+    this.floor.setManual(this.manualHeight, this.manualBase);
   }
 
   /** Size of the room boundary's bounding box (m), for display. */

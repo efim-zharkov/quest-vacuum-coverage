@@ -18,6 +18,21 @@ describe('FloorFrame', () => {
   });
 });
 
+describe('FloorFrame manual mode', () => {
+  it('sits the manual floor on its anchor pose, at the adjusted height', () => {
+    // Anchor 2 m to the right, turned 90°: as if this session's origin is elsewhere.
+    const anchor = pose(new Vector3(2, 0, -1), new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI / 2));
+    const floor = new FloorFrame();
+    floor.setManual(0.03, anchor);
+    // Floor-local (1, 0, 0) is 1 m along the anchor's x axis, which now points along -z.
+    const p = new Vector3(1, 0, 0).applyMatrix4(floor.floorToRef);
+    expect(p.x).toBeCloseTo(2);
+    expect(p.y).toBeCloseTo(0.03);
+    expect(p.z).toBeCloseTo(-2);
+    expect(floor.pointToFloor(new Vector3(2, 0.13, -1)).y).toBeCloseTo(0.1);
+  });
+});
+
 describe('VacuumTracker', () => {
   it('projects the controller straight down onto a tilted-axis scene floor', () => {
     // Scene floor 2 cm above local-floor origin, rotated 30° about +y, offset in x/z.

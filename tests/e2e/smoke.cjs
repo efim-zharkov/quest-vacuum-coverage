@@ -8,7 +8,10 @@
  *    2 passes, furniture doesn't count, lift/pause stop painting, reset works;
  *  - milestone 3: the menu is operated with the laser, two-touch calibration
  *    puts the head where it was touched and follows the vacuum, settings persist;
- *  - no room scan: manual floor fallback.
+ *  - milestone 4: the run timer, continuing a run after reloading, history,
+ *    "Start new";
+ *  - no room scan: manual floor fallback on a persistent anchor that brings the
+ *    coverage back to the same place.
  * Screenshots go to test-results/.
  *
  * Needs Playwright with Chromium (`npm i -D playwright && npx playwright install chromium`
@@ -55,7 +58,7 @@ function check(cond, message) {
   const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   let failed = false;
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    let page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
 
@@ -405,28 +408,144 @@ function check(cond, message) {
     check(!(await state()).menuOpen, '"Close menu" closes it');
 
     // The calibration and head size survive a reload.
+    const saved = await state(); // (the run is saved as the page goes away)
     await page.reload();
     await page.waitForFunction(() => window.__vc?.debugState.floorSource === 'scene', null, { timeout: 30000 });
     s = await state();
     check(s.calibrated && Math.abs(s.head.width - Math.round(ab * 100) / 100) < 1e-6, 'calibration is remembered after reloading');
 
-    // Without a room scan the app must fall back to a manual floor that the
-    // menu controller's thumbstick can raise/lower.
+    // ---------------- Milestone 4: stats and persistence ----------------
+    console.log('Stats and persistence:');
+    // After a reload the emulated controllers are back at their start poses; hold
+    // the (calibrated) vacuum up in the air so nothing paints until we put it down.
+    const liftVacuum = async () => {
+      await placeVacuum({ ...wand.pos, y: wand.pos.y + 1 }, wandQuat(wand.yaw, wand.pitch));
+      await waitFrames(2);
+    };
+    const reloadAndWait = async (source = 'scene') => {
+      await page.reload();
+      await page.waitForFunction((src) => window.__vc?.debugState.floorSource === src, source, { timeout: 30000 });
+      if (source === 'scene') await liftVacuum();
+      await waitFrames(3);
+    };
+    await liftVacuum();
+    s = await state();
+    check(!s.run && s.resumable && Math.abs(s.resumable.percent - saved.coverage.percent) < 0.2, `after reloading, the run can be continued (${s.resumable && s.resumable.percent.toFixed(2)} % covered)`);
+    m = await menuInfo();
+    check(m.buttons.some((b) => b.id === 'continue') && m.buttons.some((b) => b.id === 'startNew'), 'menu offers "Continue" and "Start new"');
+    const rows = await page.evaluate(() => [...document.querySelectorAll('#history tbody tr')].map((tr) => tr.textContent));
+    check(rows.length >= 1, `start page lists recent sessions (${rows.length}: "${rows[0]}")`);
+
+    await menuClick('continue');
+    s = await state();
+    check(
+      s.run && s.run.id === saved.run.id && s.coverage.coveredCells === saved.coverage.coveredCells,
+      `"Continue" brings back the same run and its ${s.coverage.coveredCells} covered cells (saved: ${saved.coverage.coveredCells}, same id: ${s.run && s.run.id === saved.run.id})`,
+    );
+    check(s.run.activeSeconds >= saved.run.activeSeconds - 0.01, `and its time so far (${s.run.activeSeconds.toFixed(1)} s)`);
+
+    // The timer runs while vacuuming and stops while paused.
+    await placeVacuum(wand.pos, wandQuat(wand.yaw, wand.pitch)); // head back on the floor
+    let t0 = (await state()).run.activeSeconds;
+    await page.waitForTimeout(2000);
+    let t1 = (await state()).run.activeSeconds;
+    check(t1 - t0 > 0.8, `timer runs while vacuuming (+${(t1 - t0).toFixed(1)} s in 2 s)`);
+    await click('thumbstick');
+    t0 = (await state()).run.activeSeconds;
+    await page.waitForTimeout(1500);
+    t1 = (await state()).run.activeSeconds;
+    check((await state()).paintState === 'paused' && Math.abs(t1 - t0) < 0.01, 'timer stops while paused');
+    await click('thumbstick');
+
+    // Paint a lane (moving the whole vacuum), then reload: it must come back on the same cells.
+    const lane = [];
+    for (let dz = 0; dz >= -0.6 - 1e-9; dz -= 0.1) {
+      await placeVacuum({ x: wand.pos.x - 0.6, y: wand.pos.y, z: wand.pos.z + dz }, wandQuat(wand.yaw, wand.pitch));
+      await waitFrames(1);
+      lane.push((await state()).footprintCenterRef);
+    }
+    const runId = (await state()).run.id;
+    const coveredNow = await covered();
+    await reloadAndWait();
+    await click('thumbstick'); // with a saved run, the shortcut continues it
+    s = await state();
+    let laneCells = 0;
+    for (const p of lane) if ((await cellAt(p.x, p.z))?.passes > 0) laneCells++;
+    check(s.run.id === runId && s.coverage.coveredCells >= coveredNow && laneCells === lane.length, `continued run has the painted lane on the same floor cells (${laneCells}/${lane.length})`);
+
+    await click('y-button');
+    await menuClick('showHistory');
+    check((await state()).menuPage === 'history', '"History" shows past runs');
+    await lookFrom([0, 1.6, 0.3], -0.35);
+    await click('y-button'); // reopen in front of the new view for the screenshot
+    await click('y-button');
+    await menuClick('showHistory');
+    await page.screenshot({ path: path.join(OUT, `m4-${ROOM}-history.png`) });
+    await menuClick('back');
+    check((await state()).menuPage === 'main', '"Back" returns to the menu');
+
+    // "Start new": a fresh run; the old one stays in the history.
+    const historyBefore = (await state()).historyCount;
+    await reloadAndWait();
+    await menuClick('startNew');
+    s = await state();
+    check(s.run && s.run.id !== runId && s.coverage.coveredCells === 0 && s.historyCount >= historyBefore, `"Start new" starts from zero and keeps the history (${s.historyCount} runs)`);
+    const hist = await page.evaluate(() => JSON.parse(localStorage.getItem('vacuum-coverage.history.v1')));
+    const old = hist.find((e) => e.id === runId);
+    check(old && old.percent > 0 && old.durationSeconds > 0, `history entry: ${old && old.percent.toFixed(1)} % in ${old && old.durationSeconds.toFixed(0)} s`);
+
+    // Without a room scan the app falls back to a manual floor (adjustable with the
+    // thumbstick), pinned to the room with a persistent spatial anchor.
     console.log('No room scan:');
     await page.close(); // stop the first session so the two don't share the CPU
-    const page2 = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    page2.on('pageerror', (e) => errors.push(e.message));
-    await page2.goto(`http://localhost:${PORT}/?emulate=1&devui=0&autostart=1&room=none`);
-    await page2.waitForFunction(() => window.__vc?.debugState.floorSource === 'manual', null, { timeout: 15000 });
+    page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`http://localhost:${PORT}/?emulate=1&devui=0&autostart=1&room=none`);
+    await page.waitForFunction(() => window.__vc?.debugState.floorSource === 'manual', null, { timeout: 15000 });
     check(true, 'falls back to a manual floor after waiting for a scan');
+    await page.waitForFunction(() => window.__vc.debugState.floorAnchor.state === 'ready' && window.__vc.debugState.floorAnchor.uuid, null, { timeout: 15000 });
+    s = await state();
+    const uuid = s.floorAnchor.uuid;
+    check(s.frameKey === `anchor:${uuid}`, 'creates a persistent spatial anchor for the manual floor');
     // Push the stick forward until the floor has risen 2 cm (its speed depends on the frame rate here).
-    await page2.evaluate(() => window.__xrDevice.controllers.left.updateAxes('thumbstick', 0, -1));
-    await page2.waitForFunction(() => window.__vc.debugState.footprintCenterRef.y > 0.02, null, { timeout: 20000 });
-    await page2.evaluate(() => window.__xrDevice.controllers.left.updateAxes('thumbstick', 0, 0));
-    await page2.waitForTimeout(500);
-    const h = await page2.evaluate(() => window.__vc.debugState.footprintCenterRef.y);
+    await page.evaluate(() => window.__xrDevice.controllers.left.updateAxes('thumbstick', 0, -1));
+    await page.waitForFunction(() => window.__vc.debugState.footprintCenterRef.y > 0.02, null, { timeout: 20000 });
+    await page.evaluate(() => window.__xrDevice.controllers.left.updateAxes('thumbstick', 0, 0));
+    await waitFrames(2);
+    s = await state();
+    const h = s.footprintCenterRef.y;
     check(h > 0.02 && h < 0.1, `thumbstick raises the manual floor (now ${(h * 100).toFixed(0)} cm)`);
-    check(await page2.evaluate(() => window.__vc.debugMenu().buttons.some((b) => b.id === 'spaceSetup')), 'menu offers "Run Space Setup" without a room scan');
+    check((await menuInfo()).buttons.some((b) => b.id === 'spaceSetup'), 'menu offers "Run Space Setup" without a room scan');
+
+    await click('thumbstick'); // Start
+    for (let z = -0.6; z >= -1.2 - 1e-9; z -= 0.1) await moveVacuum(-0.4, 0.1, z);
+    const P = (await state()).footprintCenterRef;
+    await moveVacuum(-0.4, 0.1, -0.9, 2);
+    const spot = (await state()).footprintCenterRef;
+    check((await cellAt(spot.x, spot.z))?.passes > 0, 'paints on the manual floor');
+    const manualHeight = (await state()).manualHeight;
+
+    await reloadAndWait('manual');
+    await page.waitForFunction(() => window.__vc.debugState.floorAnchor.state === 'ready', null, { timeout: 15000 });
+    s = await state();
+    check(s.floorAnchor.uuid === uuid && Math.abs(s.manualHeight - manualHeight) < 0.002, 'next visit restores the same anchor and floor height');
+    check(s.resumable && s.resumable.percent > 0, 'and offers to continue the run');
+
+    // Simulate the room's origin being somewhere else next time: move the stored
+    // anchor 1 m along x. The floor frame, and the coverage with it, must follow.
+    await page.evaluate((uuid) => {
+      const key = '@immersive-web-emulation-runtime/persistent-anchors';
+      const all = JSON.parse(localStorage.getItem(key));
+      all[uuid][12] += 1;
+      localStorage.setItem(key, JSON.stringify(all));
+    }, uuid);
+    await reloadAndWait('manual');
+    await page.waitForFunction(() => window.__vc.debugState.floorAnchor.state === 'ready', null, { timeout: 15000 });
+    await click('thumbstick'); // continue
+    const moved = await cellAt(spot.x + 1, spot.z);
+    const stale = await cellAt(spot.x, spot.z);
+    check(moved?.passes > 0 && !(stale?.passes > 0), 'coverage follows the anchor to where it is now (1 m over)');
+    check(Math.abs(P.y - (await state()).footprintCenterRef.y) < 0.002, 'floor height still applies');
 
     check(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
     console.log(`Screenshots in ${OUT}`);
